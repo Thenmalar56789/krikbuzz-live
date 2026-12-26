@@ -153,7 +153,7 @@ Success: HTTP `201`.
 }
 ```
 
-At most one prediction per user/innings/over is accepted. It is accepted only for the next over before its first legal delivery. Errors: `400` invalid request, `401` missing/invalid token, `404` match/innings not found, `409` locked/duplicate prediction, `500` storage failure. Error body: `{ "error": "..." }`.
+At most one prediction per user/innings/over is accepted. It is accepted only for the upcoming unstarted over (`Math.ceil(legalBalls / 6) + 1`) before its first legal delivery. Errors: `400` invalid request, `401` missing/invalid token, `404` match/innings not found, `409` locked/duplicate prediction, `500` storage failure. Error body: `{ "error": "..." }`.
 
 ### `GET /api/matches/:id/predictions`
 

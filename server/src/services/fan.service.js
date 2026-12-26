@@ -18,44 +18,72 @@ function normalizeQuestion(value) {
   return value.toLocaleLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
 }
 
+function escapeRegex(value) {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+function mentionsPhrase(normalized, phrase) {
+  if (!phrase) return false;
+  return new RegExp(`(?:^| )${escapeRegex(phrase)}(?: |$)`).test(normalized);
+}
+
 function classifyGroundedQuestion(question, players) {
   const normalized = normalizeQuestion(question);
 
   if (
     /\bwho\b.*\bbatting\b/.test(normalized) ||
     /\bwho\b.*\bat the crease\b/.test(normalized) ||
-    /\bcurrent batters?\b/.test(normalized)
+    /\bcurrent batters?\b/.test(normalized) ||
+    /\bbatters?\b.*\bcrease\b/.test(normalized) ||
+    /\bon strike\b/.test(normalized)
   ) {
     return { intent: "current_batters" };
   }
 
   if (
     /\b(current|latest|live) score\b/.test(normalized) ||
-    /\bwhat is the score\b/.test(normalized) ||
-    /\bscore right now\b/.test(normalized)
+    /\bwhat(?:\s+is|\s+s)? the score\b/.test(normalized) ||
+    /\bscore right now\b/.test(normalized) ||
+    /^score$/.test(normalized) ||
+    /\bmatch score\b/.test(normalized) ||
+    /\bteam score\b/.test(normalized)
   ) {
     return { intent: "score" };
   }
 
   if (
-    /\bhow many wickets? (have )?(fallen|lost|down)\b/.test(normalized) ||
-    /\bnumber of wickets?\b/.test(normalized)
+    /\bhow many wickets?\b/.test(normalized) ||
+    /\bnumber of wickets?\b/.test(normalized) ||
+    /\bwickets? (fallen|lost|down)\b/.test(normalized) ||
+    /^wickets?$/.test(normalized)
   ) {
     return { intent: "wickets" };
   }
 
-  if (/\b(current )?run rate\b/.test(normalized)) {
+  if (
+    /\b(current )?run rate\b/.test(normalized) ||
+    /\bcrr\b/.test(normalized) ||
+    /\bruns per over\b/.test(normalized)
+  ) {
     return { intent: "run_rate" };
   }
 
-  const player = players.find(row => {
-    const name = normalizeQuestion(row.name);
-    return normalized.includes(` ${name} `) &&
-      /\b(runs?|scored|score)\b/.test(normalized);
-  });
+  const asksRuns = /\b(runs?|scored|score|batting stats?)\b/.test(normalized);
+  if (asksRuns) {
+    const fullNameMatch = players.find(row =>
+      mentionsPhrase(normalized, normalizeQuestion(row.name))
+    );
+    if (fullNameMatch) {
+      return { intent: "player_runs", player_name: fullNameMatch.name };
+    }
 
-  if (player) {
-    return { intent: "player_runs", player_name: player.name };
+    const tokenMatches = players.filter(row => {
+      const tokens = normalizeQuestion(row.name).split(" ").filter(token => token.length >= 3);
+      return tokens.some(token => mentionsPhrase(normalized, token));
+    });
+    if (tokenMatches.length === 1) {
+      return { intent: "player_runs", player_name: tokenMatches[0].name };
+    }
   }
 
   return { intent: "unsupported" };
@@ -98,14 +126,16 @@ export async function createPrediction(matchId, userId, input) {
 
     const innings = result.rows[0];
     const legalBalls = Number(innings.legal_balls);
-    const nextOver = Math.floor(legalBalls / 6) + 1;
+    const nextOver = Math.ceil(legalBalls / 6) + 1;
+    const oversLimit = Number(match.rows[0].overs_limit);
 
     if (
       match.rows[0].status !== "live" ||
       innings.status !== "active" ||
-      legalBalls >= Number(match.rows[0].overs_limit) * 6 ||
+      legalBalls >= oversLimit * 6 ||
       Number(innings.wickets) >= 10 ||
       overNumber !== nextOver ||
+      overNumber > oversLimit ||
       legalBalls > (overNumber - 1) * 6
     ) {
       throw new ServiceError(409, "Predictions are locked for this over");
@@ -278,6 +308,14 @@ export async function createChatMessage(matchId, userId, input, {
     throw new ServiceError(400, "Message must contain 1 to 500 characters");
   }
 
+  const matchResult = await database.query(
+    "SELECT id FROM matches WHERE id = $1",
+    [matchId]
+  );
+  if (!matchResult.rowCount) {
+    throw new ServiceError(404, "Match not found");
+  }
+
   await consumeChatAttempt(matchId, userId, database);
 
   let moderation;
@@ -399,8 +437,12 @@ export async function answerMatchQuestion(matchId, question, dependencies = {}) 
       return {
         answer: `${innings.batting_team} are ${innings.total_runs}/${innings.wickets} after ${oversFromLegalBalls(Number(innings.legal_balls))} overs.`
       };
-    case "wickets":
-      return { answer: `${innings.wickets} wickets have fallen.` };
+    case "wickets": {
+      const count = Number(innings.wickets);
+      return {
+        answer: `${count} ${count === 1 ? "wicket has" : "wickets have"} fallen.`
+      };
+    }
     case "run_rate":
       return {
         answer: `The run rate is ${runRate(Number(innings.total_runs), Number(innings.legal_balls)).toFixed(2)} runs per over.`

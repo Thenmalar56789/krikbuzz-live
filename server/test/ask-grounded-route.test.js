@@ -30,10 +30,11 @@ function createDatabase() {
 
       if (sql.includes("FROM players p")) {
         return {
-          rowCount: 2,
+          rowCount: 3,
           rows: [
-            { name: "Player A", runs: 42 },
-            { name: "Player B", runs: 18 }
+            { name: "Arjun Sharma", runs: 42 },
+            { name: "Vikram Rao", runs: 18 },
+            { name: "Rohit Sharma", runs: 7 }
           ]
         };
       }
@@ -61,8 +62,15 @@ test("Ask route returns grounded match facts and refuses unavailable statistics"
   const questions = [
     ["Who is batting?", "Currently batting: Player A and Player B."],
     ["What is the current score?", "Mumbai Titans are 96/4 after 12.3 overs."],
+    ["score?", "Mumbai Titans are 96/4 after 12.3 overs."],
     ["How many wickets have fallen?", "4 wickets have fallen."],
+    ["wickets?", "4 wickets have fallen."],
     ["What is the run rate?", "The run rate is 7.68 runs per over."],
+    ["What's the CRR?", "The run rate is 7.68 runs per over."],
+    ["Arjun Sharma runs?", "Arjun Sharma has scored 42 runs in this match."],
+    ["How many runs did Arjun Sharma", "Arjun Sharma has scored 42 runs in this match."],
+    ["How many runs has Vikram scored?", "Vikram Rao has scored 18 runs in this match."],
+    ["How many runs has Sharma scored?", "That information is unavailable in the stored match data."],
     [
       "What was the average speed of the ball?",
       "That information is unavailable in the stored match data."

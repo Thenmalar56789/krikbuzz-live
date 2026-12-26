@@ -22,6 +22,7 @@ import {
 import "./App.css";
 
 const MATCH_ID = "demo";
+const CHAT_EMOJIS = ["🏏", "🔥", "👏", "🎉", "😮", "💯"];
 const NAV_ITEMS = [
   ["Dashboard", "DB"],
   ["Live Match", "LM"],
@@ -31,6 +32,41 @@ const NAV_ITEMS = [
   ["Fan Zone", "FZ"],
   ["Ask the Match", "AI"]
 ];
+
+const WICKET_TOAST_DURATION_MS = 6000;
+
+function formatWicketStatus(wicketType) {
+  if (!wicketType || typeof wicketType !== "string") return "Wicket";
+  const normalized = wicketType.trim().toLowerCase();
+  if (normalized === "lbw") return "LBW";
+  return normalized
+    .split(/[_\s]+/)
+    .filter(Boolean)
+    .map(word => `${word[0].toUpperCase()}${word.slice(1)}`)
+    .join(" ") || "Wicket";
+}
+
+function findBatterName(scorecard, ball) {
+  const batterId = ball?.batter_id;
+  if (batterId == null || !scorecard?.innings?.length) return null;
+
+  const targetInningsNumber = Number(ball.innings_number);
+  const matchingInnings = scorecard.innings.find(
+    item => Number(item.inningsNumber) === targetInningsNumber
+  );
+  const matchPlayer = matchingInnings?.batting?.find(
+    player => String(player.playerId) === String(batterId)
+  );
+  if (matchPlayer?.name) return matchPlayer.name;
+
+  for (const item of scorecard.innings) {
+    const found = item.batting?.find(
+      player => String(player.playerId) === String(batterId)
+    );
+    if (found?.name) return found.name;
+  }
+  return null;
+}
 
 function readCache() {
   try {
@@ -252,18 +288,140 @@ function App() {
   const [predictionMessage, setPredictionMessage] = useState("");
   const [chatMessage, setChatMessage] = useState("");
   const [chatNotice, setChatNotice] = useState("");
+  const [chatNoticeType, setChatNoticeType] = useState("info");
   const [question, setQuestion] = useState("");
   const [answers, setAnswers] = useState([]);
   const [asking, setAsking] = useState(false);
   const [askError, setAskError] = useState("");
   const [voiceActive, setVoiceActive] = useState(false);
+  const [voiceStatus, setVoiceStatus] = useState("");
   const [pushNotice, setPushNotice] = useState("");
+  const [wicketToasts, setWicketToasts] = useState([]);
   const [refreshing, setRefreshing] = useState(false);
   const [readyForLive, setReadyForLive] = useState(Boolean(cached?.scorecard));
+  const [isMobileViewport, setIsMobileViewport] = useState(
+    () => window.matchMedia("(max-width: 760px)").matches
+  );
   const socketRef = useRef(null);
   const retryTimerRef = useRef(null);
+  const recognitionRef = useRef(null);
+  const authButtonRef = useRef(null);
+  const modalCloseRef = useRef(null);
+  const sectionRef = useRef(section);
+  const userRef = useRef(user);
+  const scorecardRef = useRef(scorecard);
+  const seenWicketKeysRef = useRef(new Set());
+  const toastTimersRef = useRef(new Map());
   const currentSequenceRef = useRef(Number(cached?.latestSeq || 0));
   const initialLoadedRef = useRef(Boolean(cached?.scorecard));
+  const lastCompletedOverKeyRef = useRef("");
+
+  useEffect(() => {
+    sectionRef.current = section;
+  }, [section]);
+
+  useEffect(() => {
+    userRef.current = user;
+  }, [user]);
+
+  useEffect(() => {
+    scorecardRef.current = scorecard;
+  }, [scorecard]);
+
+  useEffect(() => {
+    const timers = toastTimersRef.current;
+    return () => {
+      for (const timer of timers.values()) {
+        window.clearTimeout(timer);
+      }
+      timers.clear();
+    };
+  }, []);
+
+  const dismissWicketToast = useCallback(id => {
+    const timer = toastTimersRef.current.get(id);
+    if (timer) {
+      window.clearTimeout(timer);
+      toastTimersRef.current.delete(id);
+    }
+    setWicketToasts(previous => previous.filter(toast => toast.id !== id));
+  }, []);
+
+  const showWicketToast = useCallback(ball => {
+    if (!ball?.wicket) return;
+    const seq = Number(ball.seq);
+    if (!Number.isSafeInteger(seq)) return;
+
+    const matchId = String(ball.match_id || MATCH_ID);
+    const id = `${matchId}:${seq}`;
+    if (seenWicketKeysRef.current.has(id)) return;
+
+    seenWicketKeysRef.current.add(id);
+    if (seenWicketKeysRef.current.size > 200) {
+      const oldest = seenWicketKeysRef.current.values().next().value;
+      seenWicketKeysRef.current.delete(oldest);
+    }
+
+    const batterName = findBatterName(scorecardRef.current, ball);
+    const overLabel = ball.over_number != null && ball.ball_number != null
+      ? `Over ${ball.over_number}.${ball.ball_number}`
+      : null;
+
+    setWicketToasts(previous => [
+      ...previous,
+      {
+        id,
+        matchId,
+        seq,
+        batterName,
+        wicketStatus: formatWicketStatus(ball.wicket_type),
+        overLabel,
+        battingTeam: ball.batting_team || null
+      }
+    ]);
+
+    const timer = window.setTimeout(() => {
+      toastTimersRef.current.delete(id);
+      setWicketToasts(previous => previous.filter(toast => toast.id !== id));
+    }, WICKET_TOAST_DURATION_MS);
+    toastTimersRef.current.set(id, timer);
+  }, []);
+
+  useEffect(() => {
+    const media = window.matchMedia("(max-width: 760px)");
+    const updateViewport = event => setIsMobileViewport(event.matches);
+    media.addEventListener("change", updateViewport);
+    return () => media.removeEventListener("change", updateViewport);
+  }, []);
+
+  useEffect(() => {
+    const onKeyDown = event => {
+      if (event.key !== "Escape") return;
+      if (authOpen) {
+        setAuthOpen(false);
+        authButtonRef.current?.focus();
+      } else if (mobileNavOpen) {
+        setMobileNavOpen(false);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [authOpen, mobileNavOpen]);
+
+  useEffect(() => {
+    if (authOpen) {
+      modalCloseRef.current?.focus();
+    }
+  }, [authOpen]);
+
+  useEffect(() => {
+    return () => {
+      recognitionRef.current?.stop();
+      if ("speechSynthesis" in window) {
+        window.speechSynthesis.cancel();
+      }
+    };
+  }, []);
 
   const match = matches.find(item => item.id === MATCH_ID) || matches[0] || null;
   const inning = activeInnings(scorecard);
@@ -385,9 +543,36 @@ function App() {
         currentSequenceRef.current,
         Number(item.seq)
       );
+      if (item.wicket) {
+        showWicketToast(item);
+      }
+    }
+
+    const lastBall = ordered.at(-1);
+    const completedAnOver = ordered.some(item =>
+      Boolean(item.is_legal) && Number(item.ball_number) === 6
+    );
+    if (lastBall && completedAnOver) {
+      const overKey = `${lastBall.innings_number}-${lastBall.over_number}`;
+      if (overKey !== lastCompletedOverKeyRef.current) {
+        lastCompletedOverKeyRef.current = overKey;
+        if (sectionRef.current === "Leaderboard" || sectionRef.current === "Predictions") {
+          void getLeaderboard(MATCH_ID)
+            .then(board => {
+              setLeaderboard(board.leaderboard || []);
+              setCurrentUserRank(board.currentUserRank);
+            })
+            .catch(() => {});
+        }
+        if (sectionRef.current === "Predictions" && userRef.current) {
+          void getPredictions(MATCH_ID)
+            .then(result => setPredictions(result.predictions || []))
+            .catch(() => {});
+        }
+      }
     }
     setError("");
-  }, []);
+  }, [showWicketToast]);
 
   useEffect(() => {
     if (!readyForLive) return undefined;
@@ -455,11 +640,25 @@ function App() {
     };
   }, [readyForLive, isOnline, receiveBall]);
 
+  const handleApiAuthFailure = useCallback(apiError => {
+    if (apiError?.status === 401) {
+      clearSession();
+      setUser(null);
+      setPredictions([]);
+      setAuthOpen(true);
+      return true;
+    }
+    return false;
+  }, []);
+
   useEffect(() => {
     if (section === "Fan Zone") {
       getChatMessages(MATCH_ID)
         .then(result => setMessages(result.messages || []))
-        .catch(chatError => setChatNotice(chatError.message));
+        .catch(chatError => {
+          setChatNoticeType("error");
+          setChatNotice(chatError.message);
+        });
     }
     if (section === "Predictions" && user) {
       Promise.all([getPredictions(MATCH_ID), getLeaderboard(MATCH_ID)])
@@ -468,7 +667,11 @@ function App() {
           setLeaderboard(board.leaderboard || []);
           setCurrentUserRank(board.currentUserRank);
         })
-        .catch(predictionError => setPredictionMessage(predictionError.message));
+        .catch(predictionError => {
+          if (!handleApiAuthFailure(predictionError)) {
+            setPredictionMessage(predictionError.message);
+          }
+        });
     }
     if (section === "Leaderboard") {
       getLeaderboard(MATCH_ID)
@@ -478,7 +681,7 @@ function App() {
         })
         .catch(boardError => setError(boardError.message));
     }
-  }, [section, user]);
+  }, [section, user, handleApiAuthFailure]);
 
   useEffect(() => {
     if (!scorecard) return;
@@ -530,7 +733,7 @@ function App() {
     setPredictionMessage("");
     const form = new FormData(event.currentTarget);
     const bucket = String(form.get("bucket") || "");
-    const over = Math.floor(Number(inning?.legalBalls || 0) / 6) + 1;
+    const over = Math.ceil(Number(inning?.legalBalls || 0) / 6) + 1;
 
     try {
       await submitPrediction(MATCH_ID, {
@@ -542,7 +745,9 @@ function App() {
       const history = await getPredictions(MATCH_ID);
       setPredictions(history.predictions || []);
     } catch (predictionError) {
-      setPredictionMessage(predictionError.message);
+      if (!handleApiAuthFailure(predictionError)) {
+        setPredictionMessage(predictionError.message);
+      }
     }
   }
 
@@ -550,6 +755,7 @@ function App() {
     event.preventDefault();
     if (!chatMessage.trim()) return;
     setChatNotice("");
+    setChatNoticeType("info");
 
     try {
       const result = await sendChatMessage(MATCH_ID, chatMessage.trim());
@@ -561,7 +767,10 @@ function App() {
       });
       setChatMessage("");
     } catch (chatError) {
-      setChatNotice(chatError.message);
+      if (!handleApiAuthFailure(chatError)) {
+        setChatNoticeType(chatError.status === 422 || chatError.status === 429 ? "warning" : "error");
+        setChatNotice(chatError.message);
+      }
     }
   }
 
@@ -571,6 +780,7 @@ function App() {
     if (!asked) return;
     setAsking(true);
     setAskError("");
+    setVoiceStatus("");
     setAnswers(previous => [...previous, { role: "fan", text: asked }]);
     setQuestion("");
 
@@ -585,28 +795,49 @@ function App() {
   }
 
   function startVoiceInput() {
+    if (voiceActive && recognitionRef.current) {
+      recognitionRef.current.stop();
+      setVoiceActive(false);
+      setVoiceStatus("");
+      return;
+    }
+
     const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRecognition) {
       setAskError("Voice input is not supported in this browser. You can still type a question.");
       return;
     }
 
-    const recognition = new SpeechRecognition();
-    recognition.lang = "en-IN";
-    recognition.interimResults = false;
-    recognition.maxAlternatives = 1;
-    setVoiceActive(true);
-    setAskError("");
-    recognition.onresult = event => {
-      setQuestion(event.results[0][0].transcript);
+    try {
+      const recognition = new SpeechRecognition();
+      recognitionRef.current = recognition;
+      recognition.lang = "en-IN";
+      recognition.interimResults = false;
+      recognition.maxAlternatives = 1;
+      setVoiceActive(true);
+      setVoiceStatus("Listening… speak your question now.");
+      setAskError("");
+      recognition.onresult = event => {
+        const transcript = event.results[0][0].transcript;
+        setQuestion(transcript);
+        setVoiceStatus("Voice captured. Review or press Ask to send.");
+        setVoiceActive(false);
+      };
+      recognition.onerror = () => {
+        setAskError("Voice input could not be captured. Please try again or type your question.");
+        setVoiceStatus("");
+        setVoiceActive(false);
+      };
+      recognition.onend = () => {
+        setVoiceActive(false);
+        recognitionRef.current = null;
+      };
+      recognition.start();
+    } catch {
       setVoiceActive(false);
-    };
-    recognition.onerror = () => {
-      setAskError("Voice input could not be captured. Please try again or type your question.");
-      setVoiceActive(false);
-    };
-    recognition.onend = () => setVoiceActive(false);
-    recognition.start();
+      setVoiceStatus("");
+      setAskError("Voice input could not start. Please try again or type your question.");
+    }
   }
 
   async function enableWicketNotifications() {
@@ -645,21 +876,36 @@ function App() {
     }
   }
 
-  const activePredictionOver = Math.floor(Number(inning?.legalBalls || 0) / 6) + 1;
+  const activePredictionOver = Math.ceil(Number(inning?.legalBalls || 0) / 6) + 1;
   const existingPrediction = predictions.find(item =>
     Number(item.innings) === Number(inning?.inningsNumber) &&
     Number(item.over) === activePredictionOver
   );
   const predictionOpen = Boolean(
     inning?.status === "active" &&
-    Number(inning.legalBalls || 0) % 6 === 0 &&
+    Number(inning.wickets || 0) < 10 &&
+    activePredictionOver <= Number(match?.overs_limit || 20) &&
     !existingPrediction
   );
 
   return (
     <div className={`app-shell ${navExpanded ? "nav-expanded" : ""} ${mobileNavOpen ? "mobile-nav-open" : ""}`}>
-      <aside className="sidebar" aria-label="Main navigation">
-        <a className="brand" href="#dashboard" onClick={() => setSection("Dashboard")}>
+      <a className="skip-link" href="#main-content">Skip to main content</a>
+      <aside
+        className="sidebar"
+        aria-label="Main navigation"
+        aria-hidden={isMobileViewport && !mobileNavOpen ? "true" : undefined}
+        inert={isMobileViewport && !mobileNavOpen ? "" : undefined}
+      >
+        <a
+          className="brand"
+          href="#dashboard"
+          onClick={event => {
+            event.preventDefault();
+            setSection("Dashboard");
+            setMobileNavOpen(false);
+          }}
+        >
           <span className="brand-mark">K</span>
           <span className="brand-name">Krikbuzz<span>LIVE</span></span>
         </a>
@@ -713,14 +959,15 @@ function App() {
         <button className="mobile-scrim" aria-label="Close navigation" onClick={() => setMobileNavOpen(false)} />
       )}
 
-      <main className="main-content">
+      <main id="main-content" className="main-content" tabIndex={-1}>
         <header className="topbar">
           <div className="topbar-left">
             <button
               type="button"
               className="mobile-menu-button"
               onClick={() => setMobileNavOpen(value => !value)}
-              aria-label="Open navigation"
+              aria-label={mobileNavOpen ? "Close navigation" : "Open navigation"}
+              aria-expanded={mobileNavOpen}
             >
               <span />
               <span />
@@ -737,6 +984,7 @@ function App() {
               {connectionLabel(connection)}
             </span>
             <button
+              ref={authButtonRef}
               className="user-button"
               type="button"
               onClick={() => user ? signOut() : setAuthOpen(true)}
@@ -800,7 +1048,7 @@ function App() {
                 connection={connection}
               />
             )}
-            {section === "Scorecard" && <Scorecard scorecard={scorecard} />}
+            {section === "Scorecard" && <Scorecard scorecard={scorecard} summaries={summaries} />}
             {section === "Predictions" && (
               <Predictions
                 inning={inning}
@@ -830,6 +1078,7 @@ function App() {
                 onChange={setChatMessage}
                 onSubmit={submitChat}
                 notice={chatNotice}
+                noticeType={chatNoticeType}
                 connection={connection}
                 user={user}
                 onSignIn={() => setAuthOpen(true)}
@@ -845,6 +1094,7 @@ function App() {
                 asking={asking}
                 error={askError}
                 voiceActive={voiceActive}
+                voiceStatus={voiceStatus}
                 onSubmit={submitQuestion}
                 onVoice={startVoiceInput}
               />
@@ -857,10 +1107,29 @@ function App() {
         </footer>
       </main>
 
+      <WicketToastStack toasts={wicketToasts} onDismiss={dismissWicketToast} />
+
       {authOpen && (
-        <div className="modal-backdrop">
+        <div
+          className="modal-backdrop"
+          onClick={event => {
+            if (event.target === event.currentTarget) {
+              setAuthOpen(false);
+              authButtonRef.current?.focus();
+            }
+          }}
+        >
           <section className="auth-modal" role="dialog" aria-modal="true" aria-labelledby="auth-title">
-            <button className="modal-close" type="button" onClick={() => setAuthOpen(false)} aria-label="Close sign in dialog">×</button>
+            <button
+              ref={modalCloseRef}
+              className="modal-close"
+              type="button"
+              onClick={() => {
+                setAuthOpen(false);
+                authButtonRef.current?.focus();
+              }}
+              aria-label="Close sign in dialog"
+            >×</button>
             <span className="brand-mark">K</span>
             <p className="eyebrow">Join the live match</p>
             <h2 id="auth-title">{authMode === "login" ? "Welcome back" : "Create your fan account"}</h2>
@@ -896,6 +1165,43 @@ function App() {
           </section>
         </div>
       )}
+    </div>
+  );
+}
+
+function WicketToastStack({ toasts, onDismiss }) {
+  if (!toasts.length) return null;
+
+  return (
+    <div
+      className="wicket-toast-stack"
+      role="region"
+      aria-label="Live wicket alerts"
+      aria-live="polite"
+      aria-relevant="additions"
+    >
+      {toasts.map(toast => (
+        <article className="wicket-toast" key={toast.id} data-wicket-key={toast.id}>
+          <span className="wicket-toast-badge" aria-hidden="true">W</span>
+          <div className="wicket-toast-body">
+            <p className="wicket-toast-eyebrow">
+              Wicket{toast.overLabel ? ` · ${toast.overLabel}` : ""}
+            </p>
+            <strong>{toast.batterName || "Wicket fallen"}</strong>
+            <span className="wicket-toast-meta">
+              {toast.wicketStatus}
+              {toast.battingTeam ? ` · ${toast.battingTeam}` : ""}
+              {` · Ball #${toast.seq}`}
+            </span>
+          </div>
+          <button
+            type="button"
+            className="wicket-toast-close"
+            onClick={() => onDismiss(toast.id)}
+            aria-label={`Dismiss wicket alert for ball ${toast.seq}`}
+          >×</button>
+        </article>
+      ))}
     </div>
   );
 }
@@ -1071,12 +1377,15 @@ function LiveMatch({ match, inning, runRate, balls, commentary, connection }) {
   );
 }
 
-function Scorecard({ scorecard }) {
+function Scorecard({ scorecard, summaries = [] }) {
   if (!scorecard.innings?.length) {
     return <EmptyPanel title="No innings yet" text="The scorecard will appear when the demo match starts." />;
   }
 
   const currentInning = activeInnings(scorecard);
+  const summaryByInnings = new Map(
+    summaries.map(item => [Number(item.innings_number), item.highlights || []])
+  );
   const orderedInnings = currentInning
     ? [
       currentInning,
@@ -1091,13 +1400,23 @@ function Scorecard({ scorecard }) {
       <div className="page-heading">
         <div><p className="eyebrow">Match breakdown</p><h2>Full scorecard</h2><p>Player and innings totals from stored deliveries.</p></div>
       </div>
-      {orderedInnings.map(inning => (
-        <section className="panel scorecard-panel" key={inning.inningsNumber}>
-          <div className="innings-heading">
-            <div><p className="eyebrow">Innings {inning.inningsNumber} · {inning.status}</p><h2>{inning.battingTeam}</h2><p>vs {inning.bowlingTeam}</p></div>
-            <strong className="innings-total">{inning.totalRuns}/{inning.wickets}<small>{inning.overs} overs</small></strong>
-          </div>
-          <div className="table-wrap">
+      {orderedInnings.map(inning => {
+        const highlights = summaryByInnings.get(Number(inning.inningsNumber)) || [];
+        return (
+          <section className="panel scorecard-panel" key={inning.inningsNumber}>
+            <div className="innings-heading">
+              <div><p className="eyebrow">Innings {inning.inningsNumber} · {inning.status}</p><h2>{inning.battingTeam}</h2><p>vs {inning.bowlingTeam}</p></div>
+              <strong className="innings-total">{inning.totalRuns}/{inning.wickets}<small>{inning.overs} overs</small></strong>
+            </div>
+            {highlights.length > 0 && (
+              <div className="innings-summary-box">
+                <p className="eyebrow">Innings highlights</p>
+                <ol className="highlight-list">
+                  {highlights.map((highlight, index) => <li key={`${index}-${highlight}`}>{highlight}</li>)}
+                </ol>
+              </div>
+            )}
+            <div className="table-wrap">
             <table>
               <caption>Batting scorecard for {inning.battingTeam}</caption>
               <thead><tr><th scope="col">Batter</th><th scope="col">R</th><th scope="col">B</th><th scope="col">4s</th><th scope="col">6s</th></tr></thead>
@@ -1119,8 +1438,9 @@ function Scorecard({ scorecard }) {
           {inning.fallOfWickets.length > 0 && (
             <div className="scorecard-extras"><strong>Fall of wickets</strong><span>{inning.fallOfWickets.map(item => `${item.score}/${item.wicket} (ball ${item.seq})`).join(" · ")}</span></div>
           )}
-        </section>
-      ))}
+          </section>
+        );
+      })}
     </div>
   );
 }
@@ -1207,7 +1527,15 @@ function Leaderboard({ entries, currentUserRank, onRetry }) {
   );
 }
 
-function FanZone({ messages, value, onChange, onSubmit, notice, connection, user, onSignIn, onEnableNotifications, pushNotice }) {
+function FanZone({ messages, value, onChange, onSubmit, notice, noticeType = "info", connection, user, onSignIn, onEnableNotifications, pushNotice }) {
+  const permissionLabel = typeof Notification !== "undefined"
+    ? Notification.permission === "granted"
+      ? "Browser alerts allowed"
+      : Notification.permission === "denied"
+        ? "Browser alerts blocked in settings"
+        : "Permission not yet requested"
+    : "Push alerts unavailable";
+
   return (
     <div className="two-column fan-zone">
       <section className="panel chat-panel">
@@ -1221,36 +1549,72 @@ function FanZone({ messages, value, onChange, onSubmit, notice, connection, user
           )) : <div className="empty-inline">No messages yet. Start the conversation.</div>}
         </div>
         {user ? (
-          <form className="chat-form" onSubmit={onSubmit}>
-            <label className="sr-only" htmlFor="chat-message">Write a fan message</label>
-            <input id="chat-message" value={value} onChange={event => onChange(event.target.value)} maxLength="500" placeholder="Say something for the fans…" />
-            <button className="send-button" aria-label="Send message" disabled={!value.trim()}>Send <span aria-hidden="true">→</span></button>
-          </form>
+          <>
+            <div className="emoji-bar" role="group" aria-label="Quick reactions">
+              {CHAT_EMOJIS.map(emoji => (
+                <button
+                  key={emoji}
+                  type="button"
+                  className="emoji-button"
+                  onClick={() => onChange(previous => `${previous}${emoji}`.slice(0, 500))}
+                  aria-label={`Insert ${emoji}`}
+                >{emoji}</button>
+              ))}
+            </div>
+            <form className="chat-form" onSubmit={onSubmit}>
+              <label className="sr-only" htmlFor="chat-message">Write a fan message</label>
+              <input id="chat-message" value={value} onChange={event => onChange(event.target.value)} maxLength="500" placeholder="Say something for the fans…" />
+              <button className="send-button" aria-label="Send message" disabled={!value.trim()}>Send <span aria-hidden="true">→</span></button>
+            </form>
+          </>
         ) : (
           <div className="login-prompt"><p>Sign in to join the chat.</p><button className="button button-primary" onClick={onSignIn}>Sign in</button></div>
         )}
-        {notice && <p className="form-feedback" role="status">{notice}</p>}
+        {notice && (
+          <p
+            className={`form-feedback ${noticeType === "error" ? "is-error" : noticeType === "warning" ? "is-warning" : ""}`}
+            role={noticeType === "error" || noticeType === "warning" ? "alert" : "status"}
+          >{notice}</p>
+        )}
       </section>
       <aside className="content-stack">
         <section className="panel">
-          <span className="notification-icon">♧</span>
+          <span className="notification-icon" aria-hidden="true">!</span>
           <p className="eyebrow">Never miss a moment</p>
           <h2>Wicket alerts</h2>
           <p className="muted-copy">Get a browser notification when a wicket falls. You can change permissions in your browser settings.</p>
+          <p className="permission-state">{permissionLabel}</p>
           <button className="button button-outline button-full" onClick={onEnableNotifications}>Enable notifications</button>
           {pushNotice && <p className="form-feedback" role="status">{pushNotice}</p>}
         </section>
-        <section className="panel moderation-note"><span className="status-dot online" /><p>Messages are moderated to keep the conversation welcoming.</p></section>
+        <section className="panel moderation-note"><span className="status-dot online" /><p>Messages are moderated automatically and limited to 5 per 10 seconds to keep the conversation welcoming.</p></section>
       </aside>
     </div>
   );
 }
 
-function AskTheMatch({ question, setQuestion, answers, asking, error, voiceActive, onSubmit, onVoice }) {
+function AskTheMatch({ question, setQuestion, answers, asking, error, voiceActive, voiceStatus, onSubmit, onVoice }) {
   const answerEndRef = useRef(null);
+  const [speakingIndex, setSpeakingIndex] = useState(null);
+
   useEffect(() => {
     answerEndRef.current?.scrollIntoView({ behavior: "smooth" });
   }, [answers, asking]);
+
+  function toggleSpeak(index, text) {
+    if (!("speechSynthesis" in window)) return;
+    if (speakingIndex === index) {
+      window.speechSynthesis.cancel();
+      setSpeakingIndex(null);
+      return;
+    }
+    window.speechSynthesis.cancel();
+    const utterance = new SpeechSynthesisUtterance(text);
+    utterance.onend = () => setSpeakingIndex(null);
+    utterance.onerror = () => setSpeakingIndex(null);
+    setSpeakingIndex(index);
+    window.speechSynthesis.speak(utterance);
+  }
 
   return (
     <div className="ask-layout">
@@ -1272,21 +1636,31 @@ function AskTheMatch({ question, setQuestion, answers, asking, error, voiceActiv
               <span className="answer-avatar">{answer.role === "fan" ? "You" : "AI"}</span>
               <p>{answer.text}</p>
               {answer.role === "assistant" && "speechSynthesis" in window && (
-                <button type="button" className="speak-button" onClick={() => {
-                  window.speechSynthesis.cancel();
-                  window.speechSynthesis.speak(new SpeechSynthesisUtterance(answer.text));
-                }} aria-label="Read answer aloud">Read aloud</button>
+                <button
+                  type="button"
+                  className="speak-button"
+                  onClick={() => toggleSpeak(index, answer.text)}
+                  aria-label={speakingIndex === index ? "Stop reading answer" : "Read answer aloud"}
+                >{speakingIndex === index ? "Stop" : "Read aloud"}</button>
               )}
             </div>
           ))}
           {asking && <div className="answer-bubble assistant"><span className="answer-avatar">AI</span><p className="typing-dots">Checking the scorecard<span>.</span><span>.</span><span>.</span></p></div>}
           <div ref={answerEndRef} />
         </div>
+        {voiceStatus && <p className="voice-status" role="status">{voiceStatus}</p>}
         {error && <p className="form-error" role="alert">{error}</p>}
         <form className="ask-form" onSubmit={onSubmit}>
           <label className="sr-only" htmlFor="match-question">Ask a question about the match</label>
           <input id="match-question" value={question} onChange={event => setQuestion(event.target.value)} maxLength="500" placeholder="Ask about the score, players or run rate…" />
-          <button type="button" className={`voice-button ${voiceActive ? "recording" : ""}`} onClick={onVoice} aria-label={voiceActive ? "Listening" : "Ask by voice"} title="Ask by voice">{voiceActive ? "●" : "Mic"}</button>
+          <button
+            type="button"
+            className={`voice-button ${voiceActive ? "recording" : ""}`}
+            onClick={onVoice}
+            aria-label={voiceActive ? "Stop voice input" : "Ask by voice"}
+            aria-pressed={voiceActive}
+            title={voiceActive ? "Stop listening" : "Ask by voice"}
+          >{voiceActive ? "Stop" : "Mic"}</button>
           <button className="send-button" disabled={asking || !question.trim()} aria-label="Send question">Ask <span aria-hidden="true">→</span></button>
         </form>
         <p className="grounding-note"><span>i</span> Match facts come from stored deliveries. If a stat is not available, the assistant will say so.</p>

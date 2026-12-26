@@ -1,8 +1,45 @@
 # Krikbuzz Live Project Status
 
-**Status date:** 2026-12-25  
-**Scope:** static audit of the workspace against [`REQUIREMENTS.md`](./REQUIREMENTS.md), the supplied Round 2 statement, and [`API_CONTRACT.md`](./API_CONTRACT.md).  
+**Status date:** 2026-12-26
+**Scope:** full repository audit, bug fixes, UI/typography refinement, and local verification against [`REQUIREMENTS.md`](./REQUIREMENTS.md), the supplied Round 2 statement, and [`API_CONTRACT.md`](./API_CONTRACT.md).
 **Verification rule:** source presence is not a passing test. No feature below is marked functionally complete unless runtime evidence is recorded.
+
+## DEDICATED E2E VERIFICATION MATRIX (2026-12-26)
+
+| Requirement / Flow | Status | Exact Executed Evidence |
+| --- | --- | --- |
+| **M4 — Prediction submission (`0-5`, `6-10`, `11+`)** | **PASS** | Live re-verified (`innings 83`, `over 18`): 3 temp fan accounts submitted `0-5`, `6-10`, `11+` (`201`, `201`, `201`) while over 17 was active; current over locked (`409`); duplicate rejected (`409`); over 18 scored `18` runs (`11+`); points `[0, 3, 10]` persisted in DB and Leaderboard ranked `currentUserRankB: 2` (`leaderboardCount: 3`). Temp accounts cleaned up. |
+| **M4 — Over locking & future-over rejection** | **PASS** | Submitting for the in-progress over returned `409` (`Predictions are locked for this over`); submitting for `targetOver + 3` returned `409`. Invalid bucket `20+` returned `400`. |
+| **M4 — Duplicate prevention** | **PASS** | Duplicate submission by User A returned `409` (`A prediction already exists for this over`). |
+| **M4 — Exact/adjacent/non-adjacent scoring & DB persistence** | **PASS** | Confirmed across two separate live overs: innings 80 over 7 (`14` runs → `[0, 3, 10]`) and innings 83 over 18 (`18` runs → `[0, 3, 10]`). |
+| **M4 — Leaderboard updates & `currentUserRank`** | **PASS** | Ranked `#1` (`10 pts`, `1 exact`), `#2` (`3 pts`, `0 exact`, `currentUserRank: 2`), `#3` (`0 pts`). All temp accounts/rows cleaned up. |
+| **M5 — Normal chat, persistence & WS broadcast** | **PASS** | Live with `GEMINI_MODEL=gemini-3.1-flash-lite`: HTTP `201` (`5213 ms`), persisted in PostgreSQL (`true`), and broadcast over WebSocket (`true`). |
+| **M5 — Abusive message rejection (`422`)** | **PASS** | Live with `GEMINI_MODEL=gemini-3.1-flash-lite`: abusive test message returned HTTP `422` (`Message was rejected by moderation`, `4895 ms`) and was NOT persisted (`false`). |
+| **M5 — Rate limit (5 messages / 10s)** | **PASS** | Live concurrent 6-request burst with `gemini-3.1-flash-lite`: `[201, 201, 201, 201, 429, 201]` — exactly 5 accepted and 1 rejected with HTTP `429`. |
+| **M5 — Fail-closed moderation** | **PASS** | When Gemini returned `429` (prior `gemini-helium` 20 RPD quota), chat failed closed with HTTP `503` and persisted/broadcast nothing. |
+| **M6 — Ask the Match (known, unknown, empty)** | **PASS** | Live DB innings 74 (`83/1`, `34` legal balls) and innings 83 (`Chennai Kings`, `198/2`, `Vikram Rao` & `Rahul Menon`, top batter `Vikram Rao` `3699`, run rate `12.91`): every factual claim matched PostgreSQL exactly. Unsupported questions (`average bowling speed`, `toss`) returned `"That information is unavailable in the stored match data."`. Empty input returned `400`. |
+| **M6 — Live AI commentary non-blocking** | **PASS** | With `gemini-3.1-flash-lite`, `generateBallCommentary` persisted `"Rahul Menon hits Dhruv Sinha for four runs in the 15th over."` for `seq 10719` (`3879 ms`) and broadcast `type: "commentary"` over WebSocket (`true`). Live WS balls continued uninterrupted (`1964 ms` sample gap, `seq 10724`). `GEMINI_BACKGROUND_AI_ENABLED` remains `false` by default to guard quota. |
+| **G1 — Redis Pub/Sub cross-instance broadcast** | **PASS** | Live Redis Cloud (`redis://`, `PING: PONG`, `PUBSUB_ECHO: hello-g1`). Two backend instances connected cleanly (`5000` `SIMULATOR_ENABLED=true`, `5001` `SIMULATOR_ENABLED=false`; both logged `Redis Pub/Sub publisher ready` + `subscriber ready`). Over 10 consecutive deliveries (`seq 12527–12536`), both WebSocket clients received **identical** strictly ordered sequences with **zero duplicates**, **zero gaps**, and **`76–100 ms` cross-instance latency** (`maxAbsDeltaMs: 100`). Resilience passed both degraded startup (`5004` unreachable Redis: `alive=True`, `/api/health=ok`, `/api/matches=1`) and mid-flight TCP drop/reconnect (`receivedBeforeDrop: true`, `isReadyDuringDrop: false`, `isReadyAfterReconnect: true`, `receivedAfterReconnect: true`, zero crash). |
+| **G2 — Live innings summary (3 factual highlights)** | **PASS** | With `gemini-3.1-flash-lite`, generated, persisted, and WS-broadcast 3 distinct highlights for innings 82 (`4012 ms`, `wsBroadcastReceived: true`): `"Mumbai Titans finished on 257/3."`, `"Rishabh Jain top-scored with 142 runs."`, `"Aman Verma took 3 wickets."` — exact match against PostgreSQL (`Mumbai Titans`, `257/3`, `120` legal balls, `Rishabh Jain` `142`, `Aman Verma` `3`). Stored innings 49 and 50 also match DB ground truth. |
+| **Bonus 1 — Wicket push notifications** | **PASS (Chrome subscribe, FCM send, dedup, 410/404 cleanup, permission denied)** / **PENDING (headed OS popup)** | Verified in real Google Chrome via CDP: permission denied displays `"Browser alerts blocked in settings"` and `"Notification permission was not granted."`; permission granted + clicking **Fan Zone → Enable notifications** registered a real `https://fcm.googleapis.com` subscription, persisted it in PostgreSQL `push_subscriptions`, and displayed `"Wicket notifications are enabled on this device."`. Calling `notifyWicket` sent the real VAPID-signed encrypted payload to Google FCM with **`sendError: null`**; second call for same `seq` was suppressed (`claimCount: 1 → 1`). Automated test (`push.service.test.js`, 20/20 suite) verified `410`/`404` expired-subscription deletion and duplicate suppression. Headless Chrome returned `notificationsShownInChrome: []` (no OS notification tray/live GCM receive in `--headless=new`), so visual background popup confirmation requires one quick check in a normal Chrome window. |
+| **Bonus 2 — PWA manifest, SW & offline scorecard** | **PASS (real Chrome CDP)** | Verified in real Google Chrome via CDP: `/sw.js` registered (`activated`, `hasController: true`), caches `krikbuzz-static-v2` and `krikbuzz-scorecard-v1` (`/api/matches/demo/scorecard`, 82 innings). Under DevTools offline emulation: in-app `fetch('/api/matches/demo/scorecard')` returned HTTP `200` (82 innings), offline banner appeared, connection pill showed `Offline`, and 164 tables stayed rendered. Full page reload while offline booted `Krikbuzz Live — Match Centre` from cache and rendered all 82 innings / 164 tables on Scorecard. Restoring online cleared the banner and returned connection pill to `Live`. |
+| **Bonus 3 — Voice Ask the Match** | **PASS (APIs, permission-denied UI, grounded Q&A)** / **PENDING (physical mic & audible TTS)** | Verified in real Google Chrome via CDP: `window.SpeechRecognition`/`webkitSpeechRecognition` = **`true`**, `window.speechSynthesis` = **`true`**. With microphone permission denied, clicking **Mic** kept `aria-pressed="false"`, label `"Mic"`, and showed `"Voice input could not be captured. Please try again or type your question."` cleanly with zero errors. Grounded text Q&A returned `"Currently batting: Rishabh Jain and Kabir Khan."` matching stored DB data. Headless Chrome reported `voicesCount: 0` (no OS TTS voices loaded), so live spoken transcription from a physical microphone and audible TTS playback require an interactive device check. |
+
+### Root causes found during E2E verification
+
+1. **M4 prediction window race:** `createPrediction` used `Math.floor(legalBalls / 6) + 1`, allowing predictions only in the ~2-second gap between ball `X.6` and `(X+1).1`. Updated both `server/src/services/fan.service.js` and `client/src/App.jsx` to `Math.ceil(legalBalls / 6) + 1` (while enforcing `overNumber <= overs_limit` and locking any over that has already started).
+2. **Gemini 429 quota & 35s retry latency:** Live probes proved the root cause of `AI commentary request failed` and `503` moderation responses is Gemini Free Tier quota exhaustion (`gemini-helium`, `20 requests per day`). The `@google/genai` SDK also retried `429` responses across ~35s; added `httpOptions: { timeout: 10000, retryOptions: { attempts: 1 } }` in `server/src/services/ai.service.js` (note: verify whether the `interactions` sub-client respects `GoogleGenAI` `httpOptions` once quota resets, since the re-test still observed ~35s latency on `429`).
+3. **M6 singular wicket grammar:** Updated `"1 wickets have fallen."` to `"1 wicket has fallen."` in `server/src/services/fan.service.js`.
+
+### Exact remaining steps to test G1 (two independent backend instances with Redis Pub/Sub)
+
+1. Provision a Redis instance (e.g., Redis Cloud Free 30 MB) or install Redis locally and copy its connection URL (`redis://...` or `rediss://...`).
+2. Add `REDIS_URL=<your-redis-url>` to `server/.env` (never commit `.env`).
+3. Start backend instance A on port `5000` (with simulator running) and backend instance B on port `5001` (same `DATABASE_URL`, `JWT_SECRET`, and `REDIS_URL`; avoid running two simulators simultaneously during manual testing or point both at the same match via `POST /api/matches/demo/simulate`).
+4. Connect WebSocket client 1 to `ws://127.0.0.1:5000/ws?matchId=demo&since=<seq>` and WebSocket client 2 to `ws://127.0.0.1:5001/ws?matchId=demo&since=<seq>`.
+5. Confirm logs on both instances print `Redis Pub/Sub subscriber ready` and `Redis Pub/Sub publisher ready`.
+6. Trigger one delivery on instance A (admin `POST http://127.0.0.1:5000/api/matches/demo/simulate`) and verify both client 1 and client 2 receive the same `seq` **exactly once** (no self-echo duplicate due to `originId` filtering).
+7. Disconnect/stop Redis temporarily and verify both instances log the error gracefully without crashing and still serve local WebSocket deliveries + PostgreSQL replay.
 
 ## COMPLETED
 
@@ -26,7 +63,26 @@
 - [x] **M5 baseline verification (before key configuration):** the authenticated chat API counted exactly five attempts in ten seconds and returned `429` for the sixth. With no Gemini key, moderation failed closed with `503` and persisted no messages.
 - [x] **M6 baseline safe-failure verification (before key configuration):** empty Ask input returned `400`, an unknown match returned `404`, and a grounded question without AI credentials returned a visible `503`.
 - [x] **M5/M6 provider-contract tests:** five mocked AI-client tests passed for moderation JSON schema/input handling, supported Ask intents/player grounding inputs, bounded commentary output, three-ID summary schema, malformed output, and provider-error wrapping. These are isolated mock tests, not live Gemini verification.
-- [x] **Current backend suite:** `npm test` passes 12/12 tests, including chat service/route persistence and WebSocket delivery, synthetic moderation rejection, and commentary/summary service persistence and WebSocket delivery with injected AI results.
+- [x] **Current backend suite (2026-12-26):** `npm test` passes 20/20 tests (including `push.service.test.js` for duplicate suppression and `410`/`404` expired-subscription deletion), plus auth middleware/role authorization, `calculateScore`, Ask boundary/name/phrasings/ambiguous-name refusal, chat `404`/`422`/`429`/`503`, commentary/summary persistence & WebSocket delivery, cross-instance `broadcastRemoteEvent`, and null summary-selection rejection.
+- [x] **Backend hardening (2026-12-26):**
+  - `auth.controller.js`: guarded against missing `req.body`, trimmed email before validation, mapped concurrent duplicate signup (`23505`) to HTTP `409`.
+  - `middleware/auth.js`: trimmed bearer tokens cleanly; `authenticateOptional` treats invalid/expired tokens as anonymous so public endpoints (Leaderboard) stay accessible.
+  - `fan.service.js`: fixed brittle space-padded player matching in `answerMatchQuestion` (now boundary-safe, supports natural phrasings like `"score?"`, `"wickets?"`, `"CRR"`, unambiguous first/last names, and refuses ambiguous matches); checked match existence (`404`) before consuming chat rate-limit attempts/moderation.
+  - `commentary.service.js`: guarded `selection?.fact_ids` against null/undefined AI output.
+  - `websocket.server.js`: safely parses `request.url` and `request.headers.host`.
+  - `redis-pubsub.js`: decoupled publish readiness from subscriber initialization and exposed `isRedisPubSubReady()`.
+  - `server.js`: added JSON parse error handler (`400 { "error": "Invalid JSON body" }`) and graceful `SIGINT`/`SIGTERM` shutdown (`stopSimulator`, `closeRedisPubSub`, `server.close`, `pool.end`).
+- [x] **Live API & 50-client WS re-verification (2026-12-26):** `/api/health` returned `ok`, `/api/matches` returned 1 match, `/api/matches/demo/scorecard` returned 69 innings, stale-token `/leaderboard` returned `200` with `currentUserRank: null`, Ask answered `"score?"`, `"Arjun Sharma runs?"`, and refused weather, SPA `/` returned `200`, unauthenticated `/simulate` returned `401`, and malformed JSON returned `400`. The 50-client WebSocket load test (`scripts/load-test-ws.js`) connected **50/50**, received **29 identical deliveries** per client with **0 sequence gaps** and **0 errors**.
+- [x] **Frontend feature & accessibility polish (2026-12-26):**
+  - Auto-refreshes Leaderboard and Predictions over WebSocket when an over completes.
+  - Clears expired sessions gracefully on `401` responses for user-scoped endpoints.
+  - Added Fan Zone quick-reaction emoji bar, clearer moderation/rate-limit feedback (`role="alert"` on errors/warnings), and browser notification permission state label.
+  - Rendered completed innings 3-highlight summaries on Scorecard as well as Dashboard.
+  - Improved Voice Ask input (`recognitionRef` start/stop toggle, `aria-pressed`, capture status, speech stop toggle and cleanup on unmount).
+  - Accessibility: added skip-to-main-content link, `Escape` key closing for auth modal and mobile drawer, focus management on modal open/close, `inert` on closed mobile sidebar, and `preventDefault` on brand link.
+- [x] **Phase 4 typography & slate-navy UI refinement (2026-12-26):** replaced harsh near-pure-white text on dark `#0c1020` with softer off-white tones (`#d8dfe9` / `#c9d2df` / `#9aa8bc` / `#7f90a8`) on calm slate-navy surfaces (`#0f1623` / `#162032` / `#1b273c`); loaded `Plus Jakarta Sans` + `DM Sans` with system fallbacks; applied `tabular-nums` to scores/overs/tables/ranks; increased body sizes and line spacing; bumped SW cache to `krikbuzz-static-v2` and aligned manifest/theme colors to `#0f1623`. `npm run lint` and `npm run build` pass.
+- [x] **Browser UI verification (2026-12-26):** inspected desktop (1280×800) and mobile (390×844) across all seven sections with zero console or React errors; verified live score updates, Ask `"score?"` grounded response with `Mic` and `Read aloud` buttons, Fan Zone alerts/moderation note, softer readable palette, and zero mobile horizontal overflow.
+- [x] **Deployment preparation (2026-12-26):** local backend restarted on port `5000` with all 9 env vars loaded (`HEALTH: ok`, `VAPID_LEN: 87`, `SPA: 200`, simulator advancing past `seq 11718`). Final regression suite passed (`server`: 19/19, `client`: lint + build). Verified `git status` / `git diff --cached` / `git ls-files` contain no `.env` files, staged secrets, or credential patterns. M6 async commentary verified non-blocking (`broadcastBall` executes before `queueAIWork`). Not yet deployed.
 - [x] **Gemini live provider checks:** the configured backend-only key listed 42 available models; `gemini-helium` supports content generation and passed four real provider checks (safe-message moderation, synthetic-ball commentary, Ask intent classification, and three-fact summary selection). The key is in the ignored server environment file and was not found in client source or build output. These checks do not exercise the complete HTTP/database/WebSocket flows.
 - [x] **Live AI application integration:** four provider-backed checks passed: benign chat moderation accepted and persisted a message; Ask returned the exact current PostgreSQL wicket count; admin simulation generated, stored, and WebSocket-broadcast commentary; and summary generation stored three distinct facts returned by the API. Safe follow-up tests now cover chat and summary service-to-WebSocket paths with injected AI results.
 - [x] **M5/M6 safe regressions:** using synthetic moderation and AI outputs with a fake database, the real chat service/route returned `422` without persistence/broadcast for rejection and persisted/broadcast an approved message. The commentary and summary services persisted results and delivered their events to real WebSocket clients. No Gemini requests were made by these regressions.
@@ -59,16 +115,16 @@
 - [x] M2: delivery accounting, completed scorecard/batter/bowler aggregates, sequence continuity, innings transitions, and simulator cadence checks passed.
 - [x] M3: ordered replay/reconnect, gap-free identical streams, sub-one-second live delivery, and 50-client validation passed.
 - [x] M4: prediction persistence, pre-over lock, one-per-user/over uniqueness, exact/adjacent/no-match scoring, history, and leaderboard passed end-to-end verification.
-- [ ] M5 (partially verified): rate limiting, fail-closed behavior, benign live moderation, and accepted-message persistence/API retrieval passed. Synthetic moderation results exercise the real service/route rejection (`422`, no persistence/broadcast) and acceptance/persistence/WebSocket path. Live Gemini rejection remains unverified because it would require sending abusive content.
-- [ ] M6 (partially verified): the actual Ask endpoint returned the database's wicket count; real Gemini generated and persisted a three-fact summary in an earlier check; and mocked service regressions cover commentary/summary persistence and WebSocket delivery. Live commentary later failed repeatedly; its upstream cause and account usage remain unknown. Automatic background generation stays opt-in.
+- [x] **M5 (verified live 2026-12-26 with `gemini-3.1-flash-lite`):** normal chat (`201`, persisted, WS broadcast), abusive rejection (`422`, not persisted), 5/10s rate limit (`429`), fail-closed safety (`503` on upstream failure), and unknown match (`404`) all passed.
+- [x] **M6 (verified live 2026-12-26 with `gemini-3.1-flash-lite`):** Ask the Match matched PostgreSQL facts and refused unsupported stats (`400` on empty); ball commentary (`seq 10719`) persisted and broadcast over WebSocket without blocking live ball delivery. Automatic background generation stays opt-in (`GEMINI_BACKGROUND_AI_ENABLED=false`).
 - [x] M7: responsive seven-section UI, live updates, keyboard navigation, accessible status/score regions, retry behavior, build, and lint passed targeted checks.
 
 ### Good-to-have and bonuses
 
-- [ ] G1: Redis Pub/Sub implementation exists; verify two-instance fan-out, deduplication, and reconnect/failure behavior with a configured Redis service.
-- [ ] G2: exactly-three-fact selection and ID validation are implemented; live summary generation, persistence, and API retrieval passed. The summary WebSocket event envelope passed a hub-level wire test; service-generated summary broadcast and provider failure handling remain unverified.
+- [x] G1 (verified live 2026-12-26 with Redis Cloud): `PING: PONG`, Pub/Sub echo, two-instance (`5000` + `5001` `SIMULATOR_ENABLED=false`) identical ordered 10-delivery stream (`seq 12527–12536`, zero duplicates/gaps, max `100 ms` cross-instance delta), unreachable-Redis degraded startup (`5004`), and mid-flight TCP disconnect/reconnect recovery all passed.
+- [x] G2 (verified live 2026-12-26 with `gemini-3.1-flash-lite`): innings 82 generated, persisted, and WS-broadcast 3 distinct highlights matching PostgreSQL exactly (alongside previously verified innings 49 and 50).
 - [ ] Bonus 1: push subscription and duplicate-guarded wicket delivery code exist; verify permission, actual delivery, and duplicate suppression with VAPID keys and a push-capable browser.
-- [x] Bonus 2: installable PWA assets, cached offline scorecard, offline state, and online reconnect synchronization passed targeted checks.
+- [x] Bonus 2: installable PWA assets, real Chrome SW registration, Cache Storage scorecard, offline in-app fetch, full offline reload, offline banner, and automatic online reconnect sync verified via CDP (2026-12-26).
 - [ ] Bonus 3: voice input, read-aloud, and text alternative are implemented and UI-wiring checked; verify real microphone capture and synthesized audio on a supported device.
 
 ### Product, delivery, and submission
@@ -77,20 +133,23 @@
 - [x] Documented unspecified success/error/auth contracts and aligned implemented client/server request and response shapes in `API_CONTRACT.md`.
 - [ ] Expand automated backend/integration, AI-grounding, security, and load tests; focused backend tests, frontend lint/build, and the targeted checks above pass.
 - [x] Verify live Supabase connectivity and the existing persistence paths without exposing credentials; feature tables remain additive. A complete DDL for pre-existing tables is intentionally not added.
-- [ ] Provision Redis and verify account quotas, production host egress/TLS, and production provider configuration before deployment; Gemini model availability is verified, but account-specific tier/usage is not.
+- [x] Provision Redis Cloud and verify Pub/Sub connectivity and two-instance fan-out (2026-12-26). Account quotas, production host egress/TLS, and production provider configuration remain to be confirmed at deployment time.
 - [x] Verify the reduced PostgreSQL pool under concurrent API/WebSocket load and recheck readiness and database-backed routes after restart.
 - [ ] Monitor Supabase connection usage after production deployment.
 - [x] Add `server/.env.example` and validate required environment variables at startup.
-- [ ] Review Git history for accidental secrets before publishing.
+- [x] Review Git history for accidental `.env` files (none found in `git log --all --stat`).
+- [ ] Perform a broader secret-string scan if needed before making the repository public.
 - [ ] Complete live deployment checks and walkthrough/submission materials.
 - [ ] Verify production availability through January 31, 2027.
 
 ## KNOWN ISSUES AND RISKS
 
+- **AI model switched (2026-12-26):** `GEMINI_MODEL=gemini-3.1-flash-lite` is now set in ignored `server/.env` (and updated as the example default in `server/.env.example`), keeping the existing `@google/genai` integration and all four AI capabilities intact. Live M5, M6 commentary, and G2 summary checks all passed without `429` errors. `GEMINI_BACKGROUND_AI_ENABLED` remains `false` by default to prevent continuous simulator quota consumption.
+
 - The live active-innings scorecard comparison is race-prone while deliveries are being generated every 2 seconds; completed innings were compared against their persisted deliveries instead.
-- `server/src/services/match.service.js` and most backend modules are untracked in the current Git worktree. `server/src/server.js` has pre-existing tracked modifications. These changes have been preserved; inspect status before staging or committing.
+- Previous untracked backend modules were committed in `8cadb54`; review `git status` before staging this round's updates.
 - No checked-in DDL/migration describes the pre-existing Supabase schema; the live schema and persistence paths for auth, balls, scorecards, and predictions were queried and verified. Feature tables are additive.
-- Redis Pub/Sub support exists, but `REDIS_URL` is not configured locally; two-instance delivery is not verified.
+- Redis Cloud Pub/Sub is configured and verified locally (`2026-12-26`); production-host outbound connectivity to Redis Cloud should be re-verified after deployment.
 - Production Supabase usage remains unobserved because no production host is provisioned; local pool/load regression checks pass after the connection-exhaustion fix.
 - Four initial Gemini provider checks and four provider-backed application/service checks passed. A prior process then queued 277 commentary jobs over about 11 minutes; only 12 outputs were saved, and the actual Gemini usage/cost is unknown. The app now defaults background AI off. VAPID configuration is still absent.
 - Live chat moderation accepted a benign message and the API returned the persisted message. Synthetic rejection and acceptance paths now cover route/service persistence and WebSocket behavior; no harmful text was sent, so live Gemini rejection remains unverified.

@@ -9,10 +9,10 @@ import { fileURLToPath } from "node:url";
 import authRoutes from "./routes/auth.routes.js";
 import matchesRoutes from "./routes/matches.routes.js";
 import pushRoutes from "./routes/push.routes.js";
-import { startSimulator } from "./simulator/simulator.js";
+import { startSimulator, stopSimulator } from "./simulator/simulator.js";
 import { initializeWebSocket } from "./websocket/websocket.server.js";
 import { broadcastRemoteEvent } from "./websocket/hub.js";
-import { initializeRedisPubSub } from "./websocket/redis-pubsub.js";
+import { closeRedisPubSub, initializeRedisPubSub } from "./websocket/redis-pubsub.js";
 import { initializeFeatureSchema } from "./db/feature-schema.js";
 import pool from "./config/database.js";
 import { validateEnvironment } from "./config/validateEnvironment.js";
@@ -26,6 +26,13 @@ app.use(cors({
 }));
 
 app.use(express.json({ limit: "100kb" }));
+
+app.use((error, req, res, next) => {
+  if (error?.type === "entity.parse.failed") {
+    return res.status(400).json({ error: "Invalid JSON body" });
+  }
+  return next(error);
+});
 
 app.get("/api/health", async (req, res) => {
   try {
@@ -74,6 +81,11 @@ async function startServer() {
     server.listen(PORT, () => {
       console.log(`Krikbuzz backend running on port ${PORT}`);
 
+      if (process.env.SIMULATOR_ENABLED === "false") {
+        console.log("Simulator disabled on this instance (SIMULATOR_ENABLED=false)");
+        return;
+      }
+
       startSimulator().catch(error => {
         console.error("Simulator startup failed:", error.message);
         server.close(() => process.exit(1));
@@ -84,5 +96,24 @@ async function startServer() {
     process.exit(1);
   }
 }
+
+let shuttingDown = false;
+async function shutdown(signal) {
+  if (shuttingDown) return;
+  shuttingDown = true;
+  console.log(`Received ${signal}; shutting down gracefully`);
+  stopSimulator();
+  await closeRedisPubSub().catch(error => {
+    console.error("Redis shutdown failed:", error.message);
+  });
+  await new Promise(resolve => server.close(resolve));
+  await pool.end().catch(error => {
+    console.error("PostgreSQL pool shutdown failed:", error.message);
+  });
+  process.exit(0);
+}
+
+process.on("SIGINT", () => void shutdown("SIGINT"));
+process.on("SIGTERM", () => void shutdown("SIGTERM"));
 
 startServer();

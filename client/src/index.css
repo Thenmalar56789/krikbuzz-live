@@ -1,20 +1,42 @@
 :root {
-  font-family: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  color: #dce2ee;
-  background: #0c1020;
+  font-family: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  color: #c9d2df;
+  background: #0f1623;
   font-size: 16px;
-  line-height: 1.55;
+  line-height: 1.6;
   font-synthesis: none;
   text-rendering: optimizeLegibility;
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
 
-  --page-bg: #0c1020;
-  --text-primary: #dce2ee;
-  --text-muted: #a2a9bd;
-  --border: rgba(150, 157, 188, 0.11);
-  --font-body: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
-  --font-display: Inter, ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --page-bg: #0f1623;
+  --sidebar-bg: #111a29;
+  --surface-card: #162032;
+  --surface-elevated: #1b273c;
+  --surface-inset: #101826;
+  --border: rgba(148, 163, 184, 0.14);
+  --border-strong: rgba(148, 163, 184, 0.24);
+
+  --text-display: #d8dfe9;
+  --text-primary: #c9d2df;
+  --text-secondary: #9aa8bc;
+  --text-muted: #7f90a8;
+
+  --accent: #7c72d8;
+  --accent-hover: #8d84e2;
+  --accent-soft: rgba(124, 114, 216, 0.13);
+  --accent-text: #c2bdf2;
+
+  --live: #58c294;
+  --live-soft: rgba(88, 194, 148, 0.1);
+  --live-border: rgba(88, 194, 148, 0.24);
+
+  --info: #6faed9;
+  --danger: #df8a93;
+  --warning: #d8b26e;
+
+  --font-body: "DM Sans", ui-sans-serif, system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+  --font-display: "Plus Jakarta Sans", "DM Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
 }
 
 * {
@@ -25,6 +47,7 @@ html {
   min-width: 320px;
   min-height: 100%;
   scroll-behavior: smooth;
+  background: var(--page-bg);
 }
 
 body {
@@ -32,7 +55,18 @@ body {
   min-height: 100vh;
   margin: 0;
   font-family: var(--font-body);
+  font-size: 14px;
+  line-height: 1.6;
   color: var(--text-primary);
+  background: var(--page-bg);
+}
+
+h1, h2, h3, p {
+  overflow-wrap: break-word;
+}
+
+p {
+  margin: 0;
 }
 
 button,
@@ -49,6 +83,6 @@ button:disabled {
 }
 
 ::selection {
-  color: #fff;
-  background: #6952d6;
+  color: var(--text-display);
+  background: rgba(124, 114, 216, 0.42);
 }

@@ -122,7 +122,7 @@ export async function generateInningsSummary(innings, dependencies = {}) {
   const factById = new Map(facts.map(fact => [fact.id, fact.text]));
 
   if (
-    !Array.isArray(selection.fact_ids) ||
+    !Array.isArray(selection?.fact_ids) ||
     selection.fact_ids.length !== 3 ||
     new Set(selection.fact_ids).size !== 3 ||
     selection.fact_ids.some(id => !factById.has(id))

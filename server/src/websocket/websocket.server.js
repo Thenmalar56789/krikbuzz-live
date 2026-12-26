@@ -7,13 +7,21 @@ import {
   sendBall
 } from "./hub.js";
 
+function parseRequestUrl(request) {
+  try {
+    return new URL(request.url || "/", `http://${request.headers.host || "localhost"}`);
+  } catch {
+    return null;
+  }
+}
+
 export function initializeWebSocket(server) {
   const wss = new WebSocketServer({ noServer: true });
 
   server.on("upgrade", (request, socket, head) => {
-    const url = new URL(request.url, `http://${request.headers.host}`);
+    const url = parseRequestUrl(request);
 
-    if (url.pathname !== "/ws") {
+    if (!url || url.pathname !== "/ws") {
       socket.destroy();
       return;
     }
@@ -24,7 +32,11 @@ export function initializeWebSocket(server) {
   });
 
   wss.on("connection", async (ws, request) => {
-    const url = new URL(request.url, `http://${request.headers.host}`);
+    const url = parseRequestUrl(request);
+    if (!url) {
+      ws.close(1008, "Invalid request URL");
+      return;
+    }
 
     const matchId = url.searchParams.get("matchId");
     const since = Number(url.searchParams.get("since") || 0);

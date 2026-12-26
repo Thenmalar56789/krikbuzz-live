@@ -26,6 +26,10 @@ function createDatabase() {
       };
     },
     async query(sql, values) {
+      if (sql.includes("SELECT id FROM matches")) {
+        return { rows: [{ id: values[0] }], rowCount: values[0] === "missing-match" ? 0 : 1 };
+      }
+
       if (sql.includes("SELECT name FROM users")) {
         return { rows: [{ name: "Test Fan" }], rowCount: 1 };
       }
@@ -145,4 +149,105 @@ test("approved chat persists and is delivered to a WebSocket client", async () =
   } finally {
     await harness.close();
   }
+});
+
+test("chat enforces 5 attempts per 10s rate limit with HTTP 429", async () => {
+  let attempts = 0;
+  const database = {
+    async connect() {
+      return {
+        async query(sql) {
+          if (sql.includes("SELECT COUNT(*)")) {
+            return { rows: [{ count: attempts }], rowCount: 1 };
+          }
+          if (sql.includes("INSERT INTO fan_chat_attempts")) {
+            attempts++;
+          }
+          return { rows: [], rowCount: 1 };
+        },
+        release() {}
+      };
+    },
+    async query(sql, values) {
+      if (sql.includes("SELECT id FROM matches")) {
+        return { rows: [{ id: values[0] }], rowCount: 1 };
+      }
+      if (sql.includes("SELECT name FROM users")) {
+        return { rows: [{ name: "Rate Fan" }], rowCount: 1 };
+      }
+      if (sql.includes("INSERT INTO chat_messages")) {
+        return {
+          rows: [{
+            id: `msg-${attempts}`,
+            match_id: values[0],
+            user_id: values[1],
+            text: values[2],
+            created_at: "2026-12-25T00:00:00.000Z"
+          }],
+          rowCount: 1
+        };
+      }
+      throw new Error("Unexpected query");
+    }
+  };
+
+  for (let i = 0; i < 5; i++) {
+    const result = await createChatMessage("demo", "user-1", { text: `hi ${i}` }, {
+      database,
+      moderate: async () => ({ abusive: false, reason: "" }),
+      broadcast: () => {}
+    });
+    assert.equal(result.text, `hi ${i}`);
+  }
+
+  await assert.rejects(
+    () => createChatMessage("demo", "user-1", { text: "sixth" }, {
+      database,
+      moderate: async () => ({ abusive: false, reason: "" }),
+      broadcast: () => {}
+    }),
+    error => error.status === 429 && /rate limit/i.test(error.message)
+  );
+});
+
+test("chat fails closed with HTTP 503 when moderation service errors", async () => {
+  const { AIServiceError } = await import("../src/services/ai.service.js");
+  const harness = await startChatHarness(
+    async () => {
+      throw new AIServiceError("AI service is not configured");
+    }
+  );
+
+  try {
+    const response = await postChat(harness.url);
+    assert.equal(response.status, 503);
+    assert.equal(harness.database.messages.length, 0);
+  } finally {
+    await harness.close();
+  }
+});
+
+test("chat rejects unknown match with HTTP 404 before moderation", async () => {
+  let moderated = false;
+  const database = {
+    async query(sql) {
+      if (sql.includes("SELECT id FROM matches")) {
+        return { rows: [], rowCount: 0 };
+      }
+      throw new Error("Should not reach further queries");
+    }
+  };
+
+  await assert.rejects(
+    () => createChatMessage("unknown-match", "user-1", { text: "hello" }, {
+      database,
+      moderate: async () => {
+        moderated = true;
+        return { abusive: false, reason: "" };
+      },
+      broadcast: () => {}
+    }),
+    error => error.status === 404
+  );
+  assert.equal(moderated, false);
 });

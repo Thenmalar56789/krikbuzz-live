@@ -45,15 +45,17 @@ export async function savePushSubscription(userId, subscription) {
   `, [subscription.endpoint, String(userId), JSON.stringify(subscription)]);
 }
 
-export async function deletePushSubscription(userId, endpoint) {
-  await pool.query(
+export async function deletePushSubscription(userId, endpoint, database = pool) {
+  await database.query(
     "DELETE FROM push_subscriptions WHERE endpoint = $1 AND user_id = $2",
     [endpoint, String(userId)]
   );
 }
 
-export async function notifyWicket(ball) {
-  if (!configureVapid()) {
+export async function notifyWicket(ball, dependencies = {}) {
+  const database = dependencies.pool || pool;
+  const sender = dependencies.webpush || webpush;
+  if (!dependencies.webpush && !configureVapid()) {
     if (!missingVapidWarningLogged) {
       console.warn("Wicket push notifications are disabled: VAPID is not configured");
       missingVapidWarningLogged = true;
@@ -61,7 +63,7 @@ export async function notifyWicket(ball) {
     return;
   }
 
-  const subscriptions = await pool.query(
+  const subscriptions = await database.query(
     "SELECT endpoint, user_id, subscription FROM push_subscriptions"
   );
   const payload = JSON.stringify({
@@ -72,7 +74,7 @@ export async function notifyWicket(ball) {
   });
 
   for (const row of subscriptions.rows) {
-    const claim = await pool.query(`
+    const claim = await database.query(`
       INSERT INTO wicket_notification_deliveries (match_id, seq, endpoint)
       VALUES ($1,$2,$3)
       ON CONFLICT DO NOTHING
@@ -82,12 +84,13 @@ export async function notifyWicket(ball) {
     if (!claim.rowCount) continue;
 
     try {
-      await webpush.sendNotification(row.subscription, payload);
+      await sender.sendNotification(row.subscription, payload);
     } catch (error) {
       if (error.statusCode === 404 || error.statusCode === 410) {
-        await deletePushSubscription(row.user_id, row.endpoint);
+        await deletePushSubscription(row.user_id, row.endpoint, database);
       }
-      console.error("Wicket push delivery failed:", error.message);
+      const status = typeof error.statusCode === "number" ? ` [HTTP ${error.statusCode}]` : "";
+      console.error(`Wicket push delivery failed${status}:`, error.message);
     }
   }
 }

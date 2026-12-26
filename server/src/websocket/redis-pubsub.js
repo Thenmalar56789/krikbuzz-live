@@ -61,7 +61,7 @@ export function initializeRedisPubSub(onRemoteEvent) {
 }
 
 export async function publishRealtimeEvent(event) {
-  if (!publisher?.isReady || !initialized) return false;
+  if (!publisher?.isReady) return false;
 
   try {
     await publisher.publish(channel, JSON.stringify({
@@ -75,7 +75,12 @@ export async function publishRealtimeEvent(event) {
   }
 }
 
+export function isRedisPubSubReady() {
+  return Boolean(publisher?.isReady && initialized);
+}
+
 export async function closeRedisPubSub() {
   const clients = [publisher, subscriber].filter(client => client?.isOpen);
+  initialized = false;
   await Promise.all(clients.map(client => client.close()));
 }

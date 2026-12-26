@@ -1,4 +1,4 @@
-const CACHE_NAME = "krikbuzz-static-v1";
+const CACHE_NAME = "krikbuzz-static-v3";
 const SCORECARD_PATH = "/api/matches/demo/scorecard";
 
 self.addEventListener("install", event => {

@@ -10,6 +10,7 @@ import {
 } from "../src/services/commentary.service.js";
 import {
   addClient,
+  broadcastRemoteEvent,
   removeClient
 } from "../src/websocket/hub.js";
 
@@ -134,6 +135,39 @@ test("commentary and innings summaries persist and are delivered over WebSocket"
       innings_number: 2,
       highlights: savedHighlights
     });
+
+    const remotePromise = readEvent();
+    broadcastRemoteEvent({
+      type: "ball",
+      match_id: "ws-test",
+      seq: 18,
+      total_runs: 1
+    });
+    assert.deepEqual(await remotePromise, {
+      type: "ball",
+      match_id: "ws-test",
+      seq: 18,
+      total_runs: 1
+    });
+
+    await assert.rejects(
+      () => generateInningsSummary(
+        {
+          id: "innings-test",
+          match_id: "ws-test",
+          innings_number: 2,
+          batting_team: "Team A",
+          total_runs: 95,
+          wickets: 4,
+          legal_balls: 120
+        },
+        {
+          pool: summaryPool,
+          selectSummaryFacts: async () => null
+        }
+      ),
+      /invalid innings summary selections/i
+    );
   } finally {
     if (hubClient) removeClient("ws-test", hubClient);
     client.close();

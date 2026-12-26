@@ -4,24 +4,27 @@ import jwt from "jsonwebtoken";
 
 export async function signup(req, res) {
   try {
-    const { name, email, password } = req.body;
+    const { name, email, password } = req.body || {};
 
     if (
       typeof name !== "string" ||
       typeof email !== "string" ||
       typeof password !== "string" ||
-      !name ||
-      !email ||
+      !name.trim() ||
+      !email.trim() ||
       !password
     ) {
       return res.status(400).json({ error: "All fields are required" });
     }
 
-    if (name.trim().length < 2 || name.length > 100) {
+    const trimmedName = name.trim();
+    const normalizedEmail = email.trim().toLowerCase();
+
+    if (trimmedName.length < 2 || trimmedName.length > 100) {
       return res.status(400).json({ error: "Invalid name" });
     }
 
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(normalizedEmail)) {
       return res.status(400).json({ error: "Invalid email" });
     }
 
@@ -30,8 +33,6 @@ export async function signup(req, res) {
         error: "Password must contain 8 to 72 characters"
       });
     }
-
-    const normalizedEmail = email.trim().toLowerCase();
 
     const existing = await pool.query(
       "SELECT id FROM users WHERE email = $1",
@@ -48,7 +49,7 @@ export async function signup(req, res) {
       `INSERT INTO users (name, email, password_hash, role)
        VALUES ($1, $2, $3, 'fan')
        RETURNING id, name, email, role`,
-      [name.trim(), normalizedEmail, passwordHash]
+      [trimmedName, normalizedEmail, passwordHash]
     );
 
     const user = result.rows[0];
@@ -62,6 +63,9 @@ export async function signup(req, res) {
     res.status(201).json({ token, user });
 
   } catch (error) {
+    if (error.code === "23505") {
+      return res.status(409).json({ error: "Email already registered" });
+    }
     console.error("Signup error:", error.message);
     res.status(500).json({ error: "Signup failed" });
   }
@@ -69,9 +73,9 @@ export async function signup(req, res) {
 
 export async function login(req, res) {
   try {
-    const { email, password } = req.body;
+    const { email, password } = req.body || {};
 
-    if (typeof email !== "string" || typeof password !== "string" || !email || !password) {
+    if (typeof email !== "string" || typeof password !== "string" || !email.trim() || !password) {
       return res.status(400).json({ error: "Email and password required" });
     }
 

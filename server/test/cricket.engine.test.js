@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { generateDelivery } from "../src/simulator/cricket.engine.js";
+import { calculateScore, generateDelivery } from "../src/simulator/cricket.engine.js";
 
 test("delivery generator distinguishes legal, illegal, and wicket balls", () => {
   const originalRandom = Math.random;
@@ -48,4 +48,30 @@ test("delivery generator distinguishes legal, illegal, and wicket balls", () => 
   } finally {
     Math.random = originalRandom;
   }
+});
+
+test("calculateScore counts wides, no-balls, wickets, legal overs, and run rate accurately", () => {
+  const balls = [
+    { total_runs: 4, wicket: false, is_legal: true },
+    { total_runs: 1, wicket: false, is_legal: false }, // wide
+    { total_runs: 0, wicket: true, is_legal: true },
+    { total_runs: 1, wicket: false, is_legal: false }, // no-ball
+    { total_runs: 6, wicket: false, is_legal: true }
+  ];
+
+  assert.deepEqual(calculateScore(balls), {
+    runs: 12,
+    wickets: 1,
+    legalBalls: 3,
+    overs: "0.3",
+    runRate: 24
+  });
+
+  assert.deepEqual(calculateScore([]), {
+    runs: 0,
+    wickets: 0,
+    legalBalls: 0,
+    overs: "0.0",
+    runRate: 0
+  });
 });

@@ -18,7 +18,13 @@ function getAIClient() {
   }
 
   if (!aiClient) {
-    aiClient = new GoogleGenAI({ apiKey });
+    aiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        timeout: 10000,
+        retryOptions: { attempts: 1 }
+      }
+    });
   }
 
   return aiClient;
